@@ -1,0 +1,13 @@
+# Папки сборки CMake и CLion
+cmake-build-*/
+build/
+out/
+output/
+
+# Настройки IDE
+.idea/
+
+# Файлы Visual Studio
+.vs/
+*.sln
+*.vcxproj*
