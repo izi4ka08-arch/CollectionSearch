@@ -33,7 +33,6 @@ CollectionSearch/
 │   ├── SearchEngine.cpp
 │   └── main.cpp          // Демонстрация всех режимов
 ├── CMakeLists.txt
-├── plan.md               // Конспект проекта
 └── README.md
 ```
 
