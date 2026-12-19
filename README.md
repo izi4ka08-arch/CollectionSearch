@@ -37,8 +37,6 @@ CollectionSearch/
 ├── tests/                // Тесты и примеры PDF/DOCX
 ├── third_party/          // Исходники miniz и tinyxml2 с лицензиями
 ├── data/                 // Документы для индексации
-├── docs/                 // Материалы проекта
-├── codex-workspace/      // Временные файлы, исключённые из Git
 ├── CMakeLists.txt
 └── README.md
 ```
