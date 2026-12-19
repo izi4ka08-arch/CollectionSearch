@@ -1,7 +1,7 @@
 # CollectionSearch — Система полнотекстового поиска
 
 
-Реализует полнотекстовый поиск по коллекции документов с использованием **инвертированного индекса** и трех режимов поиска: базовый, булевый (AND/OR) и ранжированный (TF-IDF).
+Реализует полнотекстовый поиск по коллекции документов с использованием **инвертированного индекса** и двух стратегий поиска: булевой (AND/OR) и ранжированной (TF-IDF).
 
 ---
 
@@ -9,11 +9,11 @@
 
 | Режим | Описание |
 |-------|----------|
-| **Базовый поиск** | Поиск по одному слову, возвращает список ID документов |
+| **Поиск по слову** | Булева стратегия обрабатывает запрос из одного терма |
 | **Булевый поиск** | Поддержка операторов `AND` / `OR` (и `И` / `ИЛИ` на русском) |
 | **Ранжированный поиск (TF-IDF)** | Скоринг документов по релевантности, вывод сниппетов (фрагментов строк с совпадениями) |
-| **Загрузка из файлов** | Рекусивное чтение директории: `.txt`, `.md`, `.cpp`, `.hpp`, `.h`, `.c`, `.py` и др. |
-| **Unicode** | Полная поддержка кириллицы и UTF-8 |
+| **Загрузка из файлов** | Рекурсивное чтение текстовых файлов, PDF и DOCX |
+| **Unicode** | Чтение UTF-8; распознавание букв зависит от системной локали |
 
 ---
 
@@ -23,15 +23,22 @@
 CollectionSearch/
 ├── include/
 │   ├── Document.hpp      // Класс документа (id, имя, строки)
+│   ├── DocumentExtractor.hpp
 │   ├── Index.hpp         // Инвертированный индекс + метаданные
 │   ├── Tokenizer.hpp     // Токенизация + загрузка файлов
-│   └── SearchEngine.hpp  // 3 режима поиска
+│   └── SearchEngine.hpp  // Поисковый движок и стратегии
 ├── src/
 │   ├── Document.cpp
+│   ├── DocumentExtractor.cpp
 │   ├── Index.cpp
 │   ├── Tokenizer.cpp
 │   ├── SearchEngine.cpp
 │   └── main.cpp          // Демонстрация всех режимов
+├── tests/                // Тесты и примеры PDF/DOCX
+├── third_party/          // Исходники miniz и tinyxml2 с лицензиями
+├── data/                 // Документы для индексации
+├── docs/                 // Материалы проекта
+├── codex-workspace/      // Временные файлы, исключённые из Git
 ├── CMakeLists.txt
 └── README.md
 ```
@@ -43,11 +50,16 @@ CollectionSearch/
 | `Document` | Хранит `id`, `name`, `vector<wstring> lines` |
 | `Tokenizer` | Разбивает текст на токены (буквы → нижний регистр, разделители отбрасываются), загружает файлы с диска |
 | `Index` | `unordered_map<wstring, vector<WordInfo>>` — слово → список `{doc_id, line_num, count}`. Также хранит имена документов и их строки для генерации сниппетов |
-| `SearchEngine` | `search()` — базовый; `searchBoolean()` — AND/OR; `searchRanked()` — TF-IDF с сортировкой и сниппетами |
+| `SearchEngine` | Выполняет запрос через выбранную стратегию, поддерживает её смену через `setStrategy()` |
+| `SearchStrategy` | Абстрактный интерфейс поиска с виртуальным методом `search()` |
+| `BooleanSearchStrategy` | Булев поиск по AND/OR |
+| `RankedSearchStrategy` | Ранжирование TF-IDF, оценка и сниппеты |
+
+Метод `SearchEngine::search()` вызывает выбранную реализацию через виртуальный метод. Результат запроса имеет тип `vector<SearchResult>`. Для булевого поиска `score` равен нулю, а `snippets` пуст.
 
 ### Алгоритм токенизации
 1. Проход по символам строки
-2. `iswalpha(c)` → добавляем в буфер текущего слова (в нижнем регистре через `towlower`)
+2. Если `iswalnum(c)` или символ равен `_`, добавляем его в буфер в нижнем регистре через `towlower`
 3. Разделитель → если буфер не пуст, отправляем слово в индекс, очищаем буфер
 4. В конце строки — сбрасываем остаток буфера
 
@@ -61,6 +73,21 @@ CollectionSearch/
 TF = 1 + log(число вхождений термина в документе)
 IDF = log(1 + (N - df + 0.5) / (df + 0.5))
 Score = Σ(TF × IDF) по уникальным терминам запроса
+```
+
+`N` — число документов, `df` — число документов с данным термом. `score` в результатах содержит сумму весов. Чем она выше, тем выше документ в выдаче. Это относительная оценка для одного запроса и коллекции.
+
+Например, в демонстрации запрос `search` встречается в обоих документах. В тексте `search engine search` вес терма даёт `score ≈ 0.3087`, а в `search index` — `score ≈ 0.1823`.
+
+### Полиморфный поиск
+
+`SearchEngine` вызывает метод выбранной реализации `SearchStrategy`. Булева стратегия возвращает документы по условиям AND/OR. Ранжированная стратегия вычисляет `score`, сортирует выдачу и добавляет сниппеты. Стратегию можно сменить во время работы программы.
+
+```cpp
+SearchEngine engine(std::make_unique<BooleanSearchStrategy>());
+auto matches = engine.search(L"search", index);
+engine.setStrategy(std::make_unique<RankedSearchStrategy>());
+auto ranked = engine.search(L"search", index);
 ```
 
 ---
@@ -105,16 +132,36 @@ Index index;
 Tokenizer::loadDocumentsFromDirectory("data", docs, index);
 
 // Ищем
-auto results = SearchEngine::searchRanked(L"ваш запрос", index, 10);
+SearchEngine engine(std::make_unique<RankedSearchStrategy>());
+auto results = engine.search(L"ваш запрос", index, 10);
 ```
 
 ### Поддерживаемые форматы (автоматически):
 | Категория | Расширения |
 |-----------|------------|
 | Текст / Документация | `.txt`, `.md` |
+| Документы | `.pdf`, `.docx` |
 | C / C++ | `.cpp`, `.hpp`, `.h`, `.c`, `.cc`, `.cxx`, `.hh`, `.hxx` |
 | Python / веб / данные | `.py`, `.json`, `.yaml`, `.yml`, `.html`, `.css`, `.js`, `.ts` |
 | *Добавить свои* | В `Tokenizer.cpp` → `loadDocumentsFromDirectory` |
+
+### Извлечение текста из PDF и DOCX
+
+DOCX обрабатывается встроенными библиотеками miniz и tinyxml2. Извлекается основной текст документа, включая абзацы и таблицы. Колонтитулы, изображения и комментарии не индексируются.
+
+Для PDF требуется утилита `pdftotext` из [Poppler](https://poppler.freedesktop.org/). В Windows можно использовать [сборку Poppler](https://github.com/oschwartz10612/poppler-windows/releases). Добавьте каталог с утилитой в `PATH` или укажите полный путь к ней через переменную окружения `COLLECTIONSEARCH_PDFTOTEXT`.
+
+При настройке CMake приложение также запоминает найденный путь `PDFTOTEXT_EXECUTABLE`. Его можно указать через `-DPDFTOTEXT_EXECUTABLE=/path/to/pdftotext`. Переменная окружения имеет приоритет.
+
+Демонстрация в `main.cpp` читает `data/` из корня исходного проекта, заданного при сборке CMake. Поэтому запуск из CLion или каталога сборки использует одну папку документов.
+
+```powershell
+$env:COLLECTIONSEARCH_PDFTOTEXT = 'C:\poppler\Library\bin\pdftotext.exe'
+```
+
+Для Linux и macOS переменная задаётся аналогично через `export`. PDF со сканами без текстового слоя требуют предварительного OCR. Зашифрованные или повреждённые файлы могут не загрузиться. При загрузке каталога файлы, из которых не удалось извлечь текст, пропускаются.
+
+CTest запускает проверку PDF, если `pdftotext` найден при конфигурации CMake. Путь можно передать явно через `-DPDFTOTEXT_EXECUTABLE=/path/to/pdftotext`. Проверка DOCX доступна без Poppler.
 
 ### Пример структуры:
 ```
@@ -146,6 +193,7 @@ Tokenizer::loadDocumentsFromDirectory("data", docs, index);
 #include "Index.hpp"
 #include "Tokenizer.hpp"
 #include "SearchEngine.hpp"
+#include <memory>
 
 int main() {
     std::setlocale(LC_ALL, "");
@@ -176,19 +224,21 @@ int main() {
     Tokenizer::tokenize(gost, index);
 
     // 1. Базовый поиск — найти все документы, упоминающие "персональные данные"
-    auto ids = SearchEngine::search(L"персональные данные", index);
+    SearchEngine engine(std::make_unique<BooleanSearchStrategy>());
+    auto matches = engine.search(L"персональные данные", index);
     // Результат: ФЗ-152, ФЗ-63, ГОСТ 27001
 
     // 2. Булевый поиск — документы, где есть И "электронная подпись" И "персональные данные"
-    auto ids_and = SearchEngine::searchBoolean(L"электронная подпись AND персональные данные", index);
+    auto matches_and = engine.search(L"электронная подпись AND персональные данные", index);
     // Результат: ФЗ-63 (обязательность защиты ПДн владельца подписи)
 
     // 3. Булевый поиск — документы про "защита" ИЛИ "безопасность"
-    auto ids_or = SearchEngine::searchBoolean(L"защита OR безопасность", index);
+    auto matches_or = engine.search(L"защита OR безопасность", index);
     // Результат: все три документа
 
     // 4. Ранжированный поиск — релевантность к запросу "согласие субъекта передача третьим лицам"
-    auto results = SearchEngine::searchRanked(L"согласие субъекта передача третьим лицам", index, 5);
+    engine.setStrategy(std::make_unique<RankedSearchStrategy>());
+    auto results = engine.search(L"согласие субъекта передача третьим лицам", index, 5);
     for (const auto& r : results) {
         std::wcout << L"Doc " << r.doc_id << L" (" << index.getDocName(r.doc_id) << L") score=" << r.score << L"\n";
         for (auto [line, text] : r.snippets) {
@@ -207,61 +257,29 @@ Tokenizer::loadDocumentsFromDirectory("src", docs, index);
 // Загружены все .cpp, .hpp, .h файлы проекта
 
 // Поиск использований std::vector и push_back
-auto results = SearchEngine::searchRanked(L"vector push_back", index, 10);
+SearchEngine engine(std::make_unique<RankedSearchStrategy>());
+auto results = engine.search(L"vector push_back", index, 10);
 
 // Поиск классов, наследующихся от std::exception
-auto results2 = SearchEngine::searchBoolean(L"exception AND public", index);
+engine.setStrategy(std::make_unique<BooleanSearchStrategy>());
+auto results2 = engine.search(L"exception AND public", index);
 ```
 
 ---
 
-## 📊 Пример вывода программы
+## Пример полиморфного поиска
 
+Демонстрация использует документы «Первый» с текстом `search engine search` и «Второй» с текстом `search index`. Для запроса `search` вывод выглядит так.
+
+```text
+========== Полиморфный поиск ==========
+Булевый поиск: Первый
+Булевый поиск: Второй
+Ранжированный поиск: Первый score=0.308697
+Ранжированный поиск: Второй score=0.182322
 ```
-╔══════════════════════════════════════════════════════════════╗
-║           CollectionSearch — Демонстрация возможностей       ║
-║              Система полнотекстового поиска на C++20         ║
-╚══════════════════════════════════════════════════════════════╝
 
-========== Базовый поиск (одиночное слово) ==========
-Поиск: "персональные данные"
-  Документ 1: ФЗ-152 О персональных данных
-  Документ 2: ФЗ-63 Об электронной подписи
-  Документ 3: ГОСТ Р ИСО/МЭК 27001
-
-========== Булевый поиск (AND / OR) ==========
-Поиск: "электронная подпись AND персональные данные"
-  Документ 2: ФЗ-63 Об электронной подписи
-
-Поиск: "защита OR безопасность"
-  Документ 1: ФЗ-152 О персональных данных
-  Документ 2: ФЗ-63 Об электронной подписи
-  Документ 3: ГОСТ Р ИСО/МЭК 27001
-
-========== Ранжированный поиск (TF-IDF) ==========
-Поиск: "согласие субъекта передача третьим лицам"
-  Документ 1 (ФЗ-152 О персональных данных) — score: 0.512
-    стр.2: Согласие субъекта персональных данных должно быть осознанным.
-    стр.3: Передача данных третьим лицам требует отдельного согласия.
-  Документ 2 (ФЗ-63 Об электронной подписи) — score: 0.087
-    стр.3: Защита персональных данных владельца подписи обязательна.
-  Документ 3 (ГОСТ Р ИСО/МЭК 27001) — score: 0.041
-    стр.2: Персональные данные являются активом информационной безопасности.
-
-========== Загрузка документов из файлов ==========
-Загружено документов: 47
-  ID=0 Имя=main.cpp Строк=124
-  ID=1 Имя=Document.hpp Строк=45
-  ID=2 Имя=Index.cpp Строк=89
-  ...
-
-Поиск: "vector push_back"
-  Документ 5 (main.cpp) — score: 0.234
-    стр.67: std::vector<Document> docs;
-    стр.71: docs.push_back(std::move(doc));
-  Документ 12 (Tokenizer.cpp) — score: 0.156
-    стр.34: return tokens.push_back(current_word);
-```
+В первом документе слово встречается дважды, во втором один раз. После смены стратегии движок сортирует документы по вычисленному баллу.
 
 ---
 

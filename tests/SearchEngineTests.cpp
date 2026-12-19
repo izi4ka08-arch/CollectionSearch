@@ -9,10 +9,80 @@
 #include <clocale>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace {
+
+std::string utf8Path(const std::filesystem::path& path) {
+    const auto value = path.u8string();
+    return std::string(value.begin(), value.end());
+}
+
+void testDocxExtraction() {
+    const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto root = std::filesystem::temp_directory_path() /
+        ("collectionsearch_docx_" + std::to_string(unique));
+    std::filesystem::create_directories(root);
+    std::filesystem::copy_file(std::filesystem::path(TEST_FIXTURE_DIR) / "sample.docx", root / "sample.DOCX");
+    { std::ofstream invalid(root / "broken.docx", std::ios::binary); invalid << "not a zip"; }
+
+    Document doc(0, L"", {});
+    assert(!Tokenizer::loadDocumentFromFile(utf8Path(root / "broken.docx"), doc, 0));
+    Index index;
+    std::vector<Document> docs;
+    assert(Tokenizer::loadDocumentsFromDirectory(utf8Path(root), docs, index));
+    assert(docs.size() == 1 && index.getTotalDocs() == 1);
+    assert(docs.front().lines().size() == 3);
+    assert(docs.front().lines()[0] == L"docxneedle & данные");
+    assert(docs.front().lines()[1] == L"second\tline");
+    SearchEngine engine(std::make_unique<BooleanSearchStrategy>());
+    assert(engine.search(L"docxneedle", index).size() == 1);
+    std::error_code error;
+    std::filesystem::remove_all(root, error);
+}
+
+void testPdfExtraction() {
+    const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto root = std::filesystem::temp_directory_path() /
+        ("collectionsearch_pdf_" + std::to_string(unique));
+    std::filesystem::create_directories(root);
+    const auto file = root / std::filesystem::path(std::u8string(u8"проверка & test.PDF"));
+    std::filesystem::copy_file(std::filesystem::path(TEST_FIXTURE_DIR) / "sample.pdf", file);
+    Index index;
+    std::vector<Document> docs;
+    assert(Tokenizer::loadDocumentsFromDirectory(utf8Path(root), docs, index));
+    assert(docs.size() == 1);
+    SearchEngine engine(std::make_unique<RankedSearchStrategy>());
+    const auto results = engine.search(L"pdfneedle", index);
+    assert(results.size() == 1 && !results.front().snippets.empty());
+    std::error_code error;
+    std::filesystem::remove_all(root, error);
+}
+
+void testPolymorphicSearch() {
+    Index index;
+    const Document first(0, L"first", {L"alpha alpha"});
+    const Document second(1, L"second", {L"alpha"});
+    for (const Document* doc : {&first, &second}) {
+        index.registerDocument(doc->id(), doc->name(), doc->lines());
+        Tokenizer::tokenize(*doc, index);
+    }
+    SearchEngine engine(std::make_unique<BooleanSearchStrategy>());
+    const auto boolean = engine.search(L"alpha", index, 1);
+    assert(boolean.size() == 1 && boolean.front().doc_id == 0 && boolean.front().score == 0.0);
+    engine.setStrategy(std::make_unique<RankedSearchStrategy>());
+    const auto ranked = engine.search(L"alpha", index);
+    assert(ranked.size() == 2 && ranked.front().doc_id == 0 && ranked.front().score > 0.0);
+    assert(!ranked.front().snippets.empty());
+    assert(engine.search(L"alpha", index, 0).empty());
+    bool rejected = false;
+    try { engine.setStrategy(nullptr); } catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+    assert(engine.search(L"alpha", index).size() == 2);
+}
 
 void testSearchAndRanking() {
     Index index;
@@ -25,17 +95,24 @@ void testSearchAndRanking() {
         Tokenizer::tokenize(*doc, index);
     }
 
-    assert((SearchEngine::search(L"ALPHA", index) == std::vector<int>{0, 2}));
-    assert(SearchEngine::searchBoolean(L"absent AND alpha", index).empty());
-    assert((SearchEngine::searchBoolean(L"absent OR beta", index) == std::vector<int>{0, 1}));
+    SearchEngine engine(std::make_unique<BooleanSearchStrategy>());
+    const auto ids = [](const std::vector<SearchResult>& results) {
+        std::vector<int> values;
+        for (const auto& result : results) values.push_back(result.doc_id);
+        return values;
+    };
+    assert((ids(engine.search(L"ALPHA", index)) == std::vector<int>{0, 2}));
+    assert(engine.search(L"absent AND alpha", index).empty());
+    assert((ids(engine.search(L"absent OR beta", index)) == std::vector<int>{0, 1}));
 
-    const auto ubiquitous = SearchEngine::searchRanked(L"common", index);
+    engine.setStrategy(std::make_unique<RankedSearchStrategy>());
+    const auto ubiquitous = engine.search(L"common", index);
     assert(ubiquitous.size() == 3);
     assert(std::all_of(ubiquitous.begin(), ubiquitous.end(), [](const SearchResult& result) {
         return result.score > 0.0;
     }));
 
-    const auto snippets = SearchEngine::searchRanked(L"art", index);
+    const auto snippets = engine.search(L"art", index);
     assert(snippets.size() == 1);
     assert(snippets.front().doc_id == 1);
     assert(snippets.front().snippets.size() == 1);
@@ -84,7 +161,9 @@ void testRecursiveUtf8LoadingAndAppending() {
     assert(nested_doc != docs.end());
     assert(nested_doc->name().size() == 9);
     assert(nested_doc->name().substr(6) == L".md");
-    assert((SearchEngine::search(L"gamma", index) == std::vector<int>{nested_doc->id()}));
+    SearchEngine engine(std::make_unique<BooleanSearchStrategy>());
+    const auto matches = engine.search(L"gamma", index);
+    assert(matches.size() == 1 && matches.front().doc_id == nested_doc->id());
 
     std::vector<Document> appended;
     assert(Tokenizer::loadDocumentsFromDirectory(toUtf8(root), appended, index));
@@ -99,8 +178,14 @@ void testRecursiveUtf8LoadingAndAppending() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::setlocale(LC_ALL, "");
+    if (argc > 1 && std::string(argv[1]) == "--pdf") {
+        testPdfExtraction();
+        return 0;
+    }
     testSearchAndRanking();
+    testPolymorphicSearch();
     testRecursiveUtf8LoadingAndAppending();
+    testDocxExtraction();
 }

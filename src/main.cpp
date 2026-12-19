@@ -5,6 +5,9 @@
 #include <filesystem>
 #include <fstream>
 #include <chrono>
+#include <memory>
+#include <algorithm>
+#include <cwctype>
 
 #include "Document.hpp"
 #include "Index.hpp"
@@ -16,6 +19,7 @@ void printSeparator(const std::wstring& title) {
 }
 
 void demoBasicSearch() {
+    SearchEngine engine(std::make_unique<BooleanSearchStrategy>());
     printSeparator(L"Базовый поиск (одиночное слово)");
 
     // Пример: поиск по нормативной документации
@@ -47,13 +51,15 @@ void demoBasicSearch() {
     Tokenizer::tokenize(gost27001, index);
 
     std::wcout << L"Поиск: \"персональные данные\"\n";
-    auto results = SearchEngine::search(L"персональные данные", index);
-    for (int id : results) {
+    auto results = engine.search(L"персональные данные", index);
+    for (const auto& result : results) {
+        const int id = result.doc_id;
         std::wcout << L"  Документ " << id << L": " << index.getDocName(id) << std::endl;
     }
 }
 
 void demoBooleanSearch() {
+    SearchEngine engine(std::make_unique<BooleanSearchStrategy>());
     printSeparator(L"Булевый поиск (AND / OR)");
 
     // Пример: техническая документация / API reference
@@ -93,31 +99,36 @@ void demoBooleanSearch() {
     Tokenizer::tokenize(api4, index);
 
     std::wcout << L"Поиск: \"access token AND refresh token\" (оба термина)\n";
-    auto results_and = SearchEngine::searchBoolean(L"access token AND refresh token", index);
-    for (int id : results_and) {
+    auto results_and = engine.search(L"access token AND refresh token", index);
+    for (const auto& result : results_and) {
+        const int id = result.doc_id;
         std::wcout << L"  Документ " << id << L": " << index.getDocName(id) << std::endl;
     }
 
     std::wcout << L"\nПоиск: \"JWT OR Bearer\" (хотя бы один термин)\n";
-    auto results_or = SearchEngine::searchBoolean(L"JWT OR Bearer", index);
-    for (int id : results_or) {
+    auto results_or = engine.search(L"JWT OR Bearer", index);
+    for (const auto& result : results_or) {
+        const int id = result.doc_id;
         std::wcout << L"  Документ " << id << L": " << index.getDocName(id) << std::endl;
     }
 
     std::wcout << L"\nПоиск: \"авторизация ИЛИ аутентификация\" (русские операторы)\n";
-    auto results_or_ru = SearchEngine::searchBoolean(L"авторизация или аутентификация", index);
-    for (int id : results_or_ru) {
+    auto results_or_ru = engine.search(L"авторизация или аутентификация", index);
+    for (const auto& result : results_or_ru) {
+        const int id = result.doc_id;
         std::wcout << L"  Документ " << id << L": " << index.getDocName(id) << std::endl;
     }
 
     std::wcout << L"\nПоиск: \"роль admin AND middleware\" (комбинированный)\n";
-    auto results_combo = SearchEngine::searchBoolean(L"роль admin AND middleware", index);
-    for (int id : results_combo) {
+    auto results_combo = engine.search(L"роль admin AND middleware", index);
+    for (const auto& result : results_combo) {
+        const int id = result.doc_id;
         std::wcout << L"  Документ " << id << L": " << index.getDocName(id) << std::endl;
     }
 }
 
 void demoRankedSearch() {
+    SearchEngine engine(std::make_unique<RankedSearchStrategy>());
     printSeparator(L"Ранжированный поиск (TF-IDF)");
 
     // Пример: база знаний / статьи / документация
@@ -175,7 +186,7 @@ void demoRankedSearch() {
     Tokenizer::tokenize(art5, index);
 
     std::wcout << L"Поиск: \"репликация синхронная WAL\"\n";
-    auto results = SearchEngine::searchRanked(L"репликация синхронная WAL", index, 5);
+    auto results = engine.search(L"репликация синхронная WAL", index, 5);
     for (const auto& res : results) {
         std::wcout << L"  Документ " << res.doc_id << L" (" << index.getDocName(res.doc_id) << L") — score: " << res.score << std::endl;
         for (const auto& [line_num, snippet] : res.snippets) {
@@ -184,7 +195,7 @@ void demoRankedSearch() {
     }
 
     std::wcout << L"\nПоиск: \"бэкап восстановление point-in-time\"\n";
-    auto results2 = SearchEngine::searchRanked(L"бэкап восстановление point-in-time", index, 5);
+    auto results2 = engine.search(L"бэкап восстановление point-in-time", index, 5);
     for (const auto& res : results2) {
         std::wcout << L"  Документ " << res.doc_id << L" (" << index.getDocName(res.doc_id) << L") — score: " << res.score << std::endl;
         for (const auto& [line_num, snippet] : res.snippets) {
@@ -193,7 +204,7 @@ void demoRankedSearch() {
     }
 
     std::wcout << L"\nПоиск: \"индекс B-tree частичный кластеризация\"\n";
-    auto results3 = SearchEngine::searchRanked(L"индекс B-tree частичный кластеризация", index, 5);
+    auto results3 = engine.search(L"индекс B-tree частичный кластеризация", index, 5);
     for (const auto& res : results3) {
         std::wcout << L"  Документ " << res.doc_id << L" (" << index.getDocName(res.doc_id) << L") — score: " << res.score << std::endl;
         for (const auto& [line_num, snippet] : res.snippets) {
@@ -203,6 +214,7 @@ void demoRankedSearch() {
 }
 
 void demoFileLoading() {
+    SearchEngine engine(std::make_unique<RankedSearchStrategy>());
     printSeparator(L"Загрузка документов из файлов");
 
     // Keep demo files in an isolated temporary directory.
@@ -256,7 +268,7 @@ void demoFileLoading() {
         }
 
         std::wcout << L"\nПоиск: \"access_token refresh_token JWT\"\n";
-        auto results = SearchEngine::searchRanked(L"access_token refresh_token JWT", index, 10);
+        auto results = engine.search(L"access_token refresh_token JWT", index, 10);
         for (const auto& res : results) {
             std::wcout << L"  Документ " << res.doc_id << L" (" << index.getDocName(res.doc_id) << L") — score: " << res.score << std::endl;
             for (const auto& [line_num, snippet] : res.snippets) {
@@ -265,7 +277,7 @@ void demoFileLoading() {
         }
 
         std::wcout << L"\nПоиск: \"pg_basebackup WAL-G S3\"\n";
-        auto results2 = SearchEngine::searchRanked(L"pg_basebackup WAL-G S3", index, 10);
+        auto results2 = engine.search(L"pg_basebackup WAL-G S3", index, 10);
         for (const auto& res : results2) {
             std::wcout << L"  Документ " << res.doc_id << L" (" << index.getDocName(res.doc_id) << L") — score: " << res.score << std::endl;
             for (const auto& [line_num, snippet] : res.snippets) {
@@ -281,6 +293,84 @@ void demoFileLoading() {
     std::filesystem::remove_all(demo_dir, cleanup_error);
 }
 
+void demoPdfAndDocxSearch() {
+    printSeparator(L"Поиск в PDF и DOCX");
+#ifdef COLLECTIONSEARCH_DATA_DIR
+    const std::string data_path = COLLECTIONSEARCH_DATA_DIR;
+#else
+    const std::string data_path = "data";
+#endif
+    const std::filesystem::path directory(std::u8string(data_path.begin(), data_path.end()));
+    std::wcout << L"Каталог документов: " << directory.wstring() << L'\n';
+    std::vector<Document> docs;
+    Index index;
+    if (!Tokenizer::loadDocumentsFromDirectory(data_path, docs, index)) {
+        std::wcout << L"Не удалось загрузить документы. Проверьте каталог и наличие pdftotext для PDF.\n";
+        return;
+    }
+
+    const auto extensionOf = [](std::wstring name) {
+        std::transform(name.begin(), name.end(), name.begin(),
+            [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+        if (name.ends_with(L".pdf")) return std::wstring(L"PDF");
+        if (name.ends_with(L".docx")) return std::wstring(L"DOCX");
+        return std::wstring{};
+    };
+
+    const Document* pdf = nullptr;
+    const Document* docx = nullptr;
+    for (const auto& doc : docs) {
+        const auto format = extensionOf(doc.name());
+        if (format.empty()) continue;
+        std::wcout << L"  " << doc.name() << L" — строк текста: " << doc.lines().size() << L'\n';
+        if (format == L"PDF" && !pdf) pdf = &doc;
+        if (format == L"DOCX" && !docx) docx = &doc;
+    }
+
+    SearchEngine engine(std::make_unique<RankedSearchStrategy>());
+    for (const Document* doc : {pdf, docx}) {
+        if (!doc) continue;
+        for (const auto& line : doc->lines()) {
+            const auto tokens = Tokenizer::tokenizeText(line);
+            if (tokens.empty()) continue;
+            const auto& query = tokens.front();
+            std::wcout << L"Пример поиска в " << extensionOf(doc->name()) << L": " << query << L'\n';
+            for (const auto& result : engine.search(query, index, static_cast<int>(docs.size()))) {
+                if (result.doc_id != doc->id()) continue;
+                std::wcout << L"  " << doc->name() << L" score=" << result.score << L'\n';
+                for (const auto& [line_number, text] : result.snippets) {
+                    std::wcout << L"    " << line_number << L": " << text << L'\n';
+                }
+            }
+            break;
+        }
+    }
+    if (!pdf && !docx) {
+        std::wcout << L"В data нет доступных PDF или DOCX. Для PDF нужен pdftotext из Poppler.\n";
+    }
+}
+
+void demoPolymorphicSearch() {
+    printSeparator(L"Полиморфный поиск");
+    const Document first(0, L"Первый", {L"search engine search"});
+    const Document second(1, L"Второй", {L"search index"});
+    Index index;
+    for (const Document* doc : {&first, &second}) {
+        index.registerDocument(doc->id(), doc->name(), doc->lines());
+        Tokenizer::tokenize(*doc, index);
+    }
+
+    SearchEngine engine(std::make_unique<BooleanSearchStrategy>());
+    for (const auto& result : engine.search(L"search", index)) {
+        std::wcout << L"Булевый поиск: " << index.getDocName(result.doc_id) << L'\n';
+    }
+    engine.setStrategy(std::make_unique<RankedSearchStrategy>());
+    for (const auto& result : engine.search(L"search", index)) {
+        std::wcout << L"Ранжированный поиск: " << index.getDocName(result.doc_id)
+                   << L" score=" << result.score << L'\n';
+    }
+}
+
 int main() {
     std::setlocale(LC_ALL, "");
 
@@ -293,6 +383,8 @@ int main() {
     demoBooleanSearch();
     demoRankedSearch();
     demoFileLoading();
+    demoPdfAndDocxSearch();
+    demoPolymorphicSearch();
 
     printSeparator(L"Завершено");
     return 0;

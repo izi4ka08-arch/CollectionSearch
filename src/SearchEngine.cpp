@@ -2,8 +2,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
+#include <stdexcept>
+#include <utility>
 
-std::vector<std::wstring> SearchEngine::parseQuery(const std::wstring& query) {
+namespace {
+
+std::vector<std::wstring> parseQuery(const std::wstring& query) {
     std::vector<std::wstring> tokens;
     std::wstring current;
     for (wchar_t c : query) {
@@ -20,7 +24,7 @@ std::vector<std::wstring> SearchEngine::parseQuery(const std::wstring& query) {
     return tokens;
 }
 
-std::vector<int> SearchEngine::intersect(const std::vector<int>& a, const std::vector<int>& b) {
+std::vector<int> intersect(const std::vector<int>& a, const std::vector<int>& b) {
     std::vector<int> result;
     std::size_t i = 0, j = 0;
     while (i < a.size() && j < b.size()) {
@@ -36,7 +40,7 @@ std::vector<int> SearchEngine::intersect(const std::vector<int>& a, const std::v
     return result;
 }
 
-std::vector<int> SearchEngine::unionDocs(const std::vector<int>& a, const std::vector<int>& b) {
+std::vector<int> unionDocs(const std::vector<int>& a, const std::vector<int>& b) {
     std::vector<int> result = a;
     for (int id : b) {
         if (std::ranges::find(result, id) == result.end()) {
@@ -47,7 +51,7 @@ std::vector<int> SearchEngine::unionDocs(const std::vector<int>& a, const std::v
     return result;
 }
 
-std::vector<int> SearchEngine::searchBoolean(const std::wstring& query, const Index& index) {
+std::vector<int> evaluateBooleanQuery(const std::wstring& query, const Index& index) {
     std::vector<std::wstring> tokens = parseQuery(query);
     if (tokens.empty()) return {};
 
@@ -78,7 +82,7 @@ std::vector<int> SearchEngine::searchBoolean(const std::wstring& query, const In
     return result;
 }
 
-double SearchEngine::computeTFIDF(const std::wstring& word, int doc_id, const Index& index) {
+double computeTFIDF(const std::wstring& word, int doc_id, const Index& index) {
     const auto* word_info = index.getWordInfo(word);
     if (!word_info) return 0.0;
 
@@ -102,7 +106,7 @@ double SearchEngine::computeTFIDF(const std::wstring& word, int doc_id, const In
     return (1.0 + std::log(static_cast<double>(tf))) * idf;
 }
 
-std::vector<std::pair<int, std::wstring>> SearchEngine::generateSnippets(int doc_id, const std::vector<std::wstring>& query_terms, const Index& index, int max_snippets) {
+std::vector<std::pair<int, std::wstring>> generateSnippets(int doc_id, const std::vector<std::wstring>& query_terms, const Index& index, int max_snippets = 3) {
     const auto& lines = index.getDocLines(doc_id);
     std::vector<std::pair<int, std::wstring>> snippets;
 
@@ -124,7 +128,9 @@ std::vector<std::pair<int, std::wstring>> SearchEngine::generateSnippets(int doc
     return snippets;
 }
 
-std::vector<SearchResult> SearchEngine::searchRanked(const std::wstring& query, const Index& index, int top_k) {
+} // namespace
+
+std::vector<SearchResult> RankedSearchStrategy::search(const std::wstring& query, const Index& index, int top_k) const {
     if (top_k <= 0) return {};
     std::vector<std::wstring> terms = parseQuery(query);
     if (terms.empty()) return {};
@@ -167,6 +173,28 @@ std::vector<SearchResult> SearchEngine::searchRanked(const std::wstring& query, 
     return results;
 }
 
-std::vector<int> SearchEngine::search(const std::wstring& query, const Index& index) {
-    return searchBoolean(query, index);
+std::vector<SearchResult> BooleanSearchStrategy::search(
+    const std::wstring& query, const Index& index, int limit) const {
+    if (limit <= 0) return {};
+    const auto ids = evaluateBooleanQuery(query, index);
+    std::vector<SearchResult> results;
+    for (int id : ids) {
+        if (results.size() >= static_cast<std::size_t>(limit)) break;
+        results.push_back({id, 0.0, {}});
+    }
+    return results;
+}
+
+SearchEngine::SearchEngine(std::unique_ptr<SearchStrategy> strategy) {
+    setStrategy(std::move(strategy));
+}
+
+void SearchEngine::setStrategy(std::unique_ptr<SearchStrategy> strategy) {
+    if (!strategy) throw std::invalid_argument("Search strategy must not be null");
+    strategy_ = std::move(strategy);
+}
+
+std::vector<SearchResult> SearchEngine::search(
+    const std::wstring& query, const Index& index, int limit) const {
+    return strategy_->search(query, index, limit);
 }
